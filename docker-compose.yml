@@ -1,0 +1,14 @@
+services:
+  health-vault:
+    build: .
+    container_name: open-health-vault
+    ports:
+      - "127.0.0.1:8765:8765"
+    volumes:
+      - ./data:/data
+      - ./inbox:/inbox
+    environment:
+      - HEALTH_VAULT_HOME=/data
+      - HEALTH_VAULT_HOST=0.0.0.0
+      - HEALTH_VAULT_PORT=8765
+    restart: unless-stopped

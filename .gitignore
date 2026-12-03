@@ -1,0 +1,27 @@
+# Strict Zero-PII Ignore Rules — Never commit personal health data!
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.csv
+*.xml
+*.pdf
+*.jpg
+*.jpeg
+*.png
+*.heic
+*.hl7
+data/
+exports/
+records/
+imports/
+inbox/*
+!inbox/.gitkeep
+node_modules/
+__pycache__/
+*.pyc
+.venv/
+.env
+.env.*
+.DS_Store

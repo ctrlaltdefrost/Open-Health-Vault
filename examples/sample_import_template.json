@@ -1,0 +1,113 @@
+{
+  "facility": "Quest Diagnostics / Primary Care Clinic",
+  "profile": {
+    "full_name": "Jordan Taylor",
+    "dob": "1978-05-12",
+    "sex": "Male",
+    "height_inches": 70,
+    "allergies": "NKDA",
+    "smoking_status": "Never Smoker"
+  },
+  "vitals": [
+    {
+      "recorded_at": "2026-11-15T09:00:00",
+      "facility": "Primary Care Clinic",
+      "systolic_mmhg": 124,
+      "diastolic_mmhg": 78,
+      "pulse_bpm": 72,
+      "weight_lbs": 208.0,
+      "notes": "Morning clinic check"
+    }
+  ],
+  "labs": [
+    {
+      "collected_date": "2026-11-15",
+      "panel_name": "Metabolic & Diabetes",
+      "name": "Hemoglobin A1c",
+      "value": 6.1,
+      "unit": "%",
+      "ref_range": "< 5.7 %",
+      "flag": "High"
+    },
+    {
+      "collected_date": "2026-11-15",
+      "panel_name": "Metabolic & Diabetes",
+      "name": "Glucose",
+      "value": 108,
+      "unit": "mg/dL",
+      "ref_range": "70 - 99 mg/dL",
+      "flag": "High"
+    },
+    {
+      "collected_date": "2026-11-15",
+      "panel_name": "Lipid Panel",
+      "name": "Total Cholesterol",
+      "value": 208,
+      "unit": "mg/dL",
+      "ref_range": "< 200 mg/dL",
+      "flag": "High"
+    },
+    {
+      "collected_date": "2026-11-15",
+      "panel_name": "Lipid Panel",
+      "name": "LDL Cholesterol",
+      "value": 128,
+      "unit": "mg/dL",
+      "ref_range": "< 100 mg/dL",
+      "flag": "High"
+    },
+    {
+      "collected_date": "2026-11-15",
+      "panel_name": "Lipid Panel",
+      "name": "HDL Cholesterol",
+      "value": 45,
+      "unit": "mg/dL",
+      "ref_range": ">= 40 mg/dL",
+      "flag": "Normal"
+    },
+    {
+      "collected_date": "2026-11-15",
+      "panel_name": "Lipid Panel",
+      "name": "Triglycerides",
+      "value": 172,
+      "unit": "mg/dL",
+      "ref_range": "< 150 mg/dL",
+      "flag": "High"
+    }
+  ],
+  "medications": [
+    {
+      "name": "Vitamin D3 2,000 IU",
+      "kind": "supplement",
+      "status": "active",
+      "dose": "2,000 IU",
+      "frequency": "Daily",
+      "timing_instructions": "With breakfast",
+      "purpose": "Vitamin D maintenance"
+    }
+  ],
+  "appointments": [
+    {
+      "scheduled_date": "2027-02-20",
+      "status": "upcoming",
+      "facility": "Primary Care",
+      "visit_type": "90-Day Lab Recheck",
+      "prep_instructions": "10-12 hr water-only fast before morning draw."
+    }
+  ],
+  "insights": [
+    {
+      "sort_order": 10,
+      "category": "Glycemic & Lipids",
+      "severity": "watch",
+      "title": "Early Insulin Resistance Pattern (A1c 6.1% + Triglycerides 172)",
+      "what_is_happening": "Mildly elevated A1c (6.1%) alongside triglycerides above 150 mg/dL is a classic metabolic pair: the liver converts excess refined carbohydrates into triglycerides while cells become slightly less responsive to insulin.",
+      "action_steps": [
+        "Anchor meals around 30-40g protein + non-starchy vegetables before starches.",
+        "Add 10g/day of viscous soluble fiber (oats, beans, chia, or psyllium husk) to lower both post-meal glucose and LDL-C.",
+        "Take a 10-15 minute walk after dinner 5 days/week."
+      ],
+      "doctor_questions": "Would checking ApoB, one-time Lp(a), and fasting insulin on my 90-day recheck help clarify my cardiovascular risk?"
+    }
+  ]
+}
