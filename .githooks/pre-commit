@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-staged=$(git diff --cached --name-only | grep -v '^\.githooks/' | grep -v '^examples/' | grep -v '^inbox/\.gitkeep$' || true)
+staged=$(git diff --cached --name-only | grep -v '^\.githooks/' | grep -v '^examples/' | grep -v '^assets/screenshots/' | grep -v '^inbox/\.gitkeep$' || true)
 if [ -n "$staged" ] && echo "$staged" | grep -Ei '\.(db|sqlite|sqlite3|csv|xml|pdf|jpg|jpeg|png|heic|hl7)$|^data/|^inbox/|exports/.*\.html$' >/dev/null 2>&1; then
   echo "ERROR: Refusing to commit personal medical files, database, or inbox uploads!" >&2
   exit 1

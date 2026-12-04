@@ -10,6 +10,9 @@
 *.jpg
 *.jpeg
 *.png
+!assets/
+!assets/screenshots/
+!assets/screenshots/*.png
 *.heic
 *.hl7
 data/

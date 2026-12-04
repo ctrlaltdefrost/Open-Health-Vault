@@ -1003,9 +1003,9 @@ function HealthVaultApp() {
                       <ChartTooltip content={<ChartTooltipContent />} />
                       <ChartLegend content={<ChartLegendContent />} />
                       <ReferenceLine y={140} stroke="#10b981" strokeDasharray="5 4" label={{ value: "Tight 140", position: "insideTopRight", fill: "#10b981", fontSize: 10 }} />
-                      <Line type="monotone" dataKey="p90_30d" stroke="var(--color-p90_30d)" strokeWidth={1.5} strokeDasharray="4 3" dot={false} />
-                      <Line type="monotone" dataKey="median30d" stroke="var(--color-median30d)" strokeWidth={2} dot={{ r: 3 }} />
-                      <Line type="monotone" dataKey="median7d" stroke="var(--color-median7d)" strokeWidth={2.75} dot={{ r: 4 }} />
+                      <Line isAnimationActive={false} type="monotone" dataKey="p90_30d" stroke="var(--color-p90_30d)" strokeWidth={1.5} strokeDasharray="4 3" dot={false} />
+                      <Line isAnimationActive={false} type="monotone" dataKey="median30d" stroke="var(--color-median30d)" strokeWidth={2} dot={{ r: 3 }} />
+                      <Line isAnimationActive={false} type="monotone" dataKey="median7d" stroke="var(--color-median7d)" strokeWidth={2.75} dot={{ r: 4 }} />
                     </LineChart>
                   </ChartContainer>
                 </CardContent>
@@ -1032,7 +1032,7 @@ function HealthVaultApp() {
                       <YAxis domain={[80, 190]} tickLine={false} axisLine={false} width={36} />
                       <ChartTooltip content={<ChartTooltipContent />} />
                       <ReferenceLine y={115} stroke="#10b981" strokeDasharray="5 4" label={{ value: "Goal 115", position: "insideBottomRight", fill: "#10b981", fontSize: 10 }} />
-                      <Area type="monotone" dataKey="mean" stroke="var(--color-mean)" strokeWidth={2.5} fill="url(#fillCgmWk)" dot={{ r: 3.5 }} />
+                      <Area isAnimationActive={false} type="monotone" dataKey="mean" stroke="var(--color-mean)" strokeWidth={2.5} fill="url(#fillCgmWk)" dot={{ r: 3.5 }} />
                     </AreaChart>
                   </ChartContainer>
                 </CardContent>
