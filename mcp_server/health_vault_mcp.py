@@ -207,8 +207,11 @@ def log_health_update(
 
 @mcp.tool(
     name="import_portal_records",
-    title="Import C-CDA XML, FHIR JSON, Structured JSON, or CGM CSV",
-    description="Import a local `.xml` (HL7 C-CDA), `.json` (FHIR R4 or structured JSON), or `.csv` (Lingo / Dexcom / Libre CGM) file into HealthVault.",
+    title="Import Mere Medical JSON, FHIR Bundle, C-CDA XML, Structured JSON, or CGM CSV",
+    description=(
+        "Import a local `.json` (Mere Medical backup from app.meremedical.co, FHIR R4/DSTU2 Bundle, or structured JSON), "
+        "`.xml` (HL7 C-CDA), or `.csv` (Lingo / Dexcom / Libre CGM) file or folder into HealthVault."
+    ),
     meta=INLINE_META,
 )
 def import_portal_records(file_path: str, format: str = "auto") -> ToolResult:
@@ -218,24 +221,38 @@ def import_portal_records(file_path: str, format: str = "auto") -> ToolResult:
         err = f"File not found: {p}"
         return ToolResult(content=[mt.TextContent(type="text", text=err)], structured_content={"ok": False, "error": err})
     fmt = format.lower().strip()
-    if fmt == "auto":
-        if p.suffix.lower() == ".xml":
-            fmt = "ccda"
-        elif p.suffix.lower() == ".csv":
-            fmt = "cgm"
-        else:
-            sample = json.loads(p.read_text(encoding="utf-8"))
-            fmt = "fhir" if isinstance(sample, dict) and sample.get("resourceType") == "Bundle" else "json"
     conn = v.connect_db(read_only=False)
     v.init_db(conn)
-    if fmt == "ccda":
-        added: Any = v.import_ccda_xml(conn, p)
-    elif fmt in ("cgm", "lingo_csv"):
-        added = v.import_cgm_csv(conn, p)
-    elif fmt == "fhir":
-        added = v.import_fhir_bundle(conn, p)
-    else:
-        added = v.import_structured_json(conn, p)
+    try:
+        if p.is_dir():
+            fmt = "folder"
+            added: Any = v.import_any_path(conn, p)
+        else:
+            if fmt == "auto":
+                if p.suffix.lower() == ".xml":
+                    fmt = "ccda"
+                elif p.suffix.lower() == ".csv":
+                    fmt = "cgm"
+                else:
+                    sample = json.loads(p.read_text(encoding="utf-8"))
+                    if v.is_mere_export(sample):
+                        fmt = "mere"
+                    elif v.is_fhir_payload(sample):
+                        fmt = "fhir"
+                    else:
+                        fmt = "json"
+            if fmt == "ccda":
+                added = v.import_ccda_xml(conn, p)
+            elif fmt in ("cgm", "lingo_csv"):
+                added = v.import_cgm_csv(conn, p)
+            elif fmt in ("mere", "fhir"):
+                added = v.import_mere_or_fhir(conn, p)
+            else:
+                added = v.import_structured_json(conn, p)
+    except Exception as exc:
+        conn.close()
+        err = str(exc)
+        return ToolResult(content=[mt.TextContent(type="text", text=f"Import error: {err}")], structured_content={"ok": False, "error": err})
     paths = v.render_exports(conn)
     snap = v.build_vault_snapshot(conn)
     conn.close()

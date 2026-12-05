@@ -28,8 +28,9 @@ Follow these exact rules so setup succeeds on the very first run:
 
 ### Step 2 — Gather the User's Records & Basic Profile
 1. Check `./inbox/` (and ask the user if they dropped files in `~/Downloads` or want to attach them in chat):
-   - **Lab PDFs or Portal Screenshots** (Quest, LabCorp, hospital ER, VA, MyChart, Athenahealth, Cerner)
-   - **Portal Exports:** HL7 C-CDA `.xml` or FHIR R4 `.json`
+   - **Lab PDFs or Portal Screenshots** (Quest, LabCorp, hospital ER, MyChart, Athenahealth, Cerner)
+   - **Mere Medical Portal Backups (`app.meremedical.co`):** Unencrypted RxDB `.json` export containing Epic MyChart, Cerner, Athenahealth, Healow, or OnPatient `FHIR.R4` / `FHIR.DSTU2` records
+   - **Portal Exports:** HL7 C-CDA `.xml` or FHIR `R4`/`DSTU2` `.json`
    - **CGM Exports:** Abbott Lingo `.csv`, Dexcom Clarity / Stelo / G7 `.csv`, or FreeStyle Libre `.csv`
 2. Briefly ask the user for any basics not visible on their lab sheet:
    - **Height** and **current weight** (so BMI and two-stage weight milestones calibrate accurately)
@@ -38,8 +39,10 @@ Follow these exact rules so setup succeeds on the very first run:
    - **Next doctor appointment date** (optional, formats the 1-Page Doctor Sheet header)
 
 ### Step 3 — Import Structured Exports + AI-Parsed Labs & Plain-English Action Plan
-- **For C-CDA `.xml` / FHIR `.json` / CGM `.csv` files**, run directly:
+- **For Mere Medical `.json`, C-CDA `.xml`, FHIR `.json`, CGM `.csv`, or an entire `./inbox` folder**, run directly:
   ```bash
+  python3 vault.py import ./inbox                     # Auto-detects Mere JSON, FHIR, C-CDA XML, CGM CSV, & Intake JSON!
+  python3 vault.py import-mere path/to/mere_export.json
   python3 vault.py import-ccda path/to/record.xml
   python3 vault.py import-fhir path/to/bundle.json
   python3 vault.py import-cgm  path/to/cgm_readings.csv

@@ -232,6 +232,25 @@ def resolve_canonical_code(raw_name: str) -> str:
     return slug or "other"
 
 
+LOINC_TO_CANONICAL: dict[str, str] = {
+    str(meta["loinc"]): code
+    for code, meta in CANONICAL_BIOMARKERS.items()
+    if meta.get("loinc")
+}
+LOINC_TO_CANONICAL.update({
+    # Multi-LOINC synonyms across Epic MyChart, Cerner/Oracle Health, Athenahealth, Quest & LabCorp
+    "17856-6": "hba1c", "4549-2": "hba1c", "59261-8": "hba1c",
+    "1558-6": "glucose", "14749-6": "glucose", "2339-0": "glucose_poc",
+    "18262-6": "ldl_c", "2089-1": "ldl_c", "11054-4": "ldl_c",
+    "49130-8": "hdl_c", "12951-0": "triglycerides", "2091-7": "vldl_c",
+    "10835-7": "lpa", "1988-5": "hs_crp",
+    "48642-3": "egfr", "48643-1": "egfr", "62238-1": "egfr", "88294-4": "egfr", "69405-9": "egfr",
+    "38483-4": "creatinine", "6299-2": "bun",
+    "14959-1": "uacr", "13705-9": "uacr", "32294-1": "uacr",
+    "11579-0": "tsh", "62292-8": "vitamin_d", "35365-6": "vitamin_d",
+})
+
+
 def normalize_lab_value(
     canonical_code: str, value_num: float | None, raw_unit: str
 ) -> tuple[float | None, str]:
@@ -1027,8 +1046,10 @@ def auto_seed_insights(conn: sqlite3.Connection) -> None:
 
 
 def import_structured_json(conn: sqlite3.Connection, json_path: Path) -> dict[str, int]:
-    """Import AI-parsed lab PDFs/screenshots, full vault JSON backups, or portal snapshots."""
+    """Import AI-parsed lab PDFs/screenshots, Mere Medical exports, FHIR Bundles, or vault backups."""
     payload = json.loads(json_path.read_text(encoding="utf-8"))
+    if is_mere_export(payload) or is_fhir_payload(payload):
+        return import_mere_or_fhir(conn, json_path)
     now_iso = datetime.now().isoformat(timespec="seconds")
     counts = {"labs": 0, "vitals": 0, "medications": 0, "appointments": 0, "encounters": 0, "goals": 0, "insights": 0}
 
@@ -1340,67 +1361,573 @@ def import_chrome_json(conn: sqlite3.Connection, json_path: Path) -> int:
     return sum(counts.values())
 
 
-def import_fhir_bundle(conn: sqlite3.Connection, fhir_path: Path) -> int:
-    bundle = json.loads(fhir_path.read_text(encoding="utf-8"))
-    entries = bundle.get("entry", []) if isinstance(bundle, dict) else []
-    added = 0
-    for ent in entries:
-        res = ent.get("resource", {})
-        if res.get("resourceType") != "Observation":
-            continue
-        cats = json.dumps(res.get("category", [])).lower()
-        if "laboratory" not in cats and "vital-signs" not in cats:
-            continue
-        coding = (res.get("code", {}) or {}).get("coding", [{}])
-        raw_name = (
-            res.get("code", {}).get("text")
-            or (coding[0].get("display") if coding else None)
-            or "Observation"
+def is_mere_export(payload: Any) -> bool:
+    if not isinstance(payload, dict):
+        return False
+    cols = payload.get("collections")
+    if isinstance(cols, list) and any(
+        isinstance(c, dict) and c.get("name") in ("clinical_documents", "connection_documents", "user_documents")
+        for c in cols
+    ):
+        return True
+    return bool(payload.get("encrypted") and "collections" in payload)
+
+
+def is_fhir_payload(payload: Any) -> bool:
+    if isinstance(payload, dict):
+        rt = payload.get("resourceType")
+        return rt in ("Bundle", "Observation", "Patient", "MedicationRequest", "MedicationStatement", "DiagnosticReport")
+    if isinstance(payload, list) and payload and isinstance(payload[0], dict):
+        return bool(payload[0].get("resourceType") or (payload[0].get("data_record") or {}).get("raw"))
+    return False
+
+
+VITAL_LOINC_SET = {
+    "85354-9", "55284-4",  # Blood pressure panel
+    "8480-6",  # Systolic BP
+    "8462-4",  # Diastolic BP
+    "29463-7", "3141-9",  # Body weight
+    "8302-2", "3137-7",   # Body height
+    "39156-5",            # BMI
+    "8867-4",             # Heart rate / pulse
+    "59408-5", "2708-6",  # SpO2
+    "8310-5",             # Body temperature
+    "9279-1",             # Respiratory rate
+}
+
+
+def _extract_codings(code_obj: Any) -> tuple[str, list[str]]:
+    """Return (display_name, list_of_codes) from a FHIR CodeableConcept."""
+    if not isinstance(code_obj, dict):
+        return ("", [])
+    codings = [c for c in (code_obj.get("coding") or []) if isinstance(c, dict)]
+    codes = [str(c["code"]).strip() for c in codings if c.get("code")]
+    disp = (
+        str(code_obj.get("text") or "").strip()
+        or next((str(c.get("display")).strip() for c in codings if c.get("display")), "")
+    )
+    return (disp, codes)
+
+
+def _extract_obs_quantity(node: dict[str, Any]) -> tuple[float | None, str, str]:
+    """Return (value_num, unit, value_text) from an Observation or Observation.component."""
+    vq = node.get("valueQuantity")
+    if isinstance(vq, dict) and vq.get("value") is not None:
+        vnum = _parse_float(vq.get("value"))
+        unit = str(vq.get("unit") or vq.get("code") or "").strip()
+        if unit in ("[lb_av]", "lb_av"):
+            unit = "lbs"
+        elif unit in ("[in_i]", "in_i"):
+            unit = "in"
+        elif unit == "Cel":
+            unit = "C"
+        vtxt = f"{vq.get('value')} {unit}".strip()
+        return (vnum, unit, vtxt)
+    if node.get("valueString") is not None:
+        vs = str(node["valueString"]).strip()
+        vnum = None if vs.startswith(("<", ">")) else _parse_float(vs)
+        return (vnum, "", vs)
+    if node.get("valueInteger") is not None:
+        vi = float(node["valueInteger"])
+        return (vi, "", str(node["valueInteger"]))
+    return (None, "", "")
+
+
+def import_mere_or_fhir(conn: sqlite3.Connection, json_path: Path) -> dict[str, int]:
+    """Import a Mere Medical RxDB JSON backup (`app.meremedical.co` / self-hosted) or FHIR R4/DSTU2 Bundle."""
+    payload = json.loads(json_path.read_text(encoding="utf-8"))
+    if isinstance(payload, dict) and payload.get("encrypted") is True:
+        raise ValueError(
+            "This Mere Medical export is password-encrypted at rest. In Mere Settings -> Privacy & Security, "
+            "export an unencrypted JSON backup so HealthVault can parse the FHIR records locally."
         )
-        eff = res.get("effectiveDateTime") or res.get("issued") or datetime.now().isoformat()
-        col_date = eff[:10]
-        facility = ((res.get("performer") or [{}])[0].get("display")) or "FHIR Portal Import"
-        vq = res.get("valueQuantity")
-        if vq:
-            vnum = _parse_float(vq.get("value"))
-            unit = vq.get("unit") or vq.get("code") or ""
-            vtxt = f"{vq.get('value')} {unit}".strip()
-        elif res.get("valueString"):
-            vnum = _parse_float(res["valueString"])
-            unit = ""
-            vtxt = res["valueString"]
-        else:
-            continue
-        rr_list = res.get("referenceRange") or []
-        rr_txt = rr_list[0].get("text", "") if rr_list else ""
-        rlow = _parse_float((rr_list[0].get("low") or {}).get("value")) if rr_list else None
-        rhigh = _parse_float((rr_list[0].get("high") or {}).get("value")) if rr_list else None
-        interp = json.dumps(res.get("interpretation", [])).lower()
-        flag = "High" if '"h"' in interp or "high" in interp else ("Low" if '"l"' in interp or "low" in interp else "Normal")
-        if "laboratory" in cats:
-            upsert_lab(
-                conn,
-                collected_at=eff,
-                collected_date=col_date,
-                encounter_id=None,
-                facility=facility,
-                panel_name="FHIR Lab Import",
-                raw_name=raw_name,
-                value_text=vtxt,
-                value_num=vnum,
-                unit=unit,
-                ref_range_text=rr_txt,
-                ref_low=rlow,
-                ref_high=rhigh,
-                flag=flag,
-                source_system="fhir_r4_bundle",
+
+    now_iso = datetime.now().isoformat(timespec="seconds")
+    counts = {"labs": 0, "vitals": 0, "medications": 0, "encounters": 0, "allergies": 0}
+    source_tag = "mere_medical_fhir" if is_mere_export(payload) else "fhir_bundle"
+
+    # Unwrap Mere Medical collections OR standard FHIR Bundle / resource list
+    conn_names: dict[str, str] = {}
+    mere_users: list[dict[str, Any]] = []
+    wrapped_items: list[tuple[dict[str, Any], str, str, list[str]]] = []
+
+    if is_mere_export(payload):
+        for col in payload.get("collections") or []:
+            if not isinstance(col, dict):
+                continue
+            cname = col.get("name")
+            docs = [d for d in (col.get("docs") or []) if isinstance(d, dict)]
+            if cname == "connection_documents":
+                for d in docs:
+                    cid = str(d.get("id") or "")
+                    label = str(d.get("name") or d.get("source") or "Mere Medical Sync").strip()
+                    if cid:
+                        conn_names[cid] = label
+            elif cname == "user_documents":
+                mere_users.extend(docs)
+            elif cname == "clinical_documents":
+                for d in docs:
+                    cid = str(d.get("connection_record_id") or "")
+                    fac = conn_names.get(cid) or "Mere Medical Sync"
+                    dr = d.get("data_record") or {}
+                    raw = dr.get("raw")
+                    if isinstance(raw, str):
+                        try:
+                            raw = json.loads(raw)
+                        except Exception:
+                            continue
+                    res = raw.get("resource") if isinstance(raw, dict) and isinstance(raw.get("resource"), dict) else raw
+                    if not isinstance(res, dict) or not res.get("resourceType"):
+                        continue
+                    meta = d.get("metadata") or {}
+                    fb_date = str(meta.get("date") or "")
+                    fb_loincs = [str(x) for x in (meta.get("loinc_coding") or []) if x]
+                    wrapped_items.append((res, fac, fb_date, fb_loincs))
+    elif isinstance(payload, dict) and payload.get("resourceType") == "Bundle":
+        for ent in payload.get("entry") or []:
+            res = ent.get("resource") if isinstance(ent, dict) else None
+            if isinstance(res, dict) and res.get("resourceType"):
+                wrapped_items.append((res, "FHIR Portal Sync", "", []))
+    elif isinstance(payload, dict) and payload.get("resourceType"):
+        wrapped_items.append((payload, "FHIR Portal Sync", "", []))
+    elif isinstance(payload, list):
+        for item in payload:
+            if not isinstance(item, dict):
+                continue
+            if item.get("resourceType"):
+                wrapped_items.append((item, "FHIR Portal Sync", "", []))
+            elif isinstance((item.get("data_record") or {}).get("raw"), dict):
+                raw = item["data_record"]["raw"]
+                res = raw.get("resource") if isinstance(raw.get("resource"), dict) else raw
+                if isinstance(res, dict) and res.get("resourceType"):
+                    wrapped_items.append((res, "Mere Medical Sync", "", []))
+
+    # Pre-index Medication resources & Condition diagnoses
+    med_lookup: dict[str, str] = {}
+    enc_diagnoses: dict[str, list[str]] = {}
+    allergy_names: list[str] = []
+    discovered_patient: dict[str, str] = {}
+    discovered_height_in: float | None = None
+
+    for u in mere_users:
+        fn = f"{u.get('first_name') or ''} {u.get('last_name') or ''}".strip()
+        if fn:
+            discovered_patient.setdefault("full_name", fn)
+        if u.get("birthday"):
+            discovered_patient.setdefault("dob", str(u["birthday"])[:10])
+        if u.get("gender"):
+            discovered_patient.setdefault("sex", str(u["gender"]).capitalize())
+
+    for res, _fac, _fbd, _fbl in wrapped_items:
+        rt = res.get("resourceType")
+        if rt == "Medication" and res.get("id"):
+            disp, _ = _extract_codings(res.get("code"))
+            if disp:
+                med_lookup[str(res["id"])] = disp
+                med_lookup[f"Medication/{res['id']}"] = disp
+        elif rt == "Patient":
+            names = res.get("name") or []
+            if isinstance(names, list) and names and isinstance(names[0], dict):
+                n0 = names[0]
+                full = str(n0.get("text") or "").strip()
+                if not full:
+                    given = " ".join(str(g) for g in (n0.get("given") or []) if g)
+                    fam = str(n0.get("family") or "")
+                    full = f"{given} {fam}".strip()
+                if full:
+                    discovered_patient["full_name"] = full
+            if res.get("birthDate"):
+                discovered_patient["dob"] = str(res["birthDate"])[:10]
+            if res.get("gender"):
+                discovered_patient["sex"] = str(res["gender"]).capitalize()
+        elif rt == "AllergyIntolerance":
+            vstat = json.dumps(res.get("verificationStatus") or res.get("status") or "").lower()
+            if "entered-in-error" in vstat or "refuted" in vstat:
+                continue
+            disp, _ = _extract_codings(res.get("code") or res.get("substance"))
+            if disp and disp not in allergy_names:
+                allergy_names.append(disp)
+                counts["allergies"] += 1
+        elif rt == "Condition":
+            disp, _ = _extract_codings(res.get("code"))
+            enc_ref = str(((res.get("encounter") or res.get("context") or {}).get("reference")) or "")
+            if disp and enc_ref:
+                enc_diagnoses.setdefault(enc_ref, [])
+                if disp not in enc_diagnoses[enc_ref]:
+                    enc_diagnoses[enc_ref].append(disp)
+
+    # Group clinic vitals by (facility, timestamp[:16]) so BP + Weight + Pulse merge cleanly
+    vitals_buckets: dict[tuple[str, str], dict[str, Any]] = {}
+    seen_meds: set[str] = set()
+
+    def _apply_vital_code(bucket: dict[str, Any], code_str: str, raw_label: str, vnum: float | None, unit: str) -> bool:
+        nonlocal discovered_height_in
+        if vnum is None:
+            return False
+        u_low = unit.lower().strip()
+        low_lbl = raw_label.lower()
+        if code_str == "8480-6" or ("systolic" in low_lbl and "bp" in low_lbl or low_lbl == "systolic blood pressure"):
+            bucket["systolic_mmhg"] = int(round(vnum))
+            return True
+        if code_str == "8462-4" or ("diastolic" in low_lbl):
+            bucket["diastolic_mmhg"] = int(round(vnum))
+            return True
+        if code_str in ("29463-7", "3141-9") or low_lbl in ("body weight", "weight"):
+            lbs = round(vnum * 2.20462, 1) if u_low in ("kg", "kilogram", "kilograms") else (
+                round(vnum / 453.592, 1) if u_low in ("g", "gram", "grams") else round(vnum, 1)
             )
-            added += 1
+            bucket["weight_lbs"] = lbs
+            return True
+        if code_str in ("8302-2", "3137-7") or low_lbl in ("body height", "height"):
+            inches = round(vnum / 2.54, 1) if u_low in ("cm", "centimeter", "centimeters") else (
+                round(vnum * 39.3701, 1) if u_low in ("m", "meter", "meters") else round(vnum, 1)
+            )
+            if 36.0 <= inches <= 96.0:
+                bucket["height_in"] = inches
+                discovered_height_in = discovered_height_in or inches
+                return True
+        if code_str == "39156-5" or low_lbl in ("bmi", "body mass index"):
+            bucket["bmi"] = round(vnum, 1)
+            return True
+        if code_str == "8867-4" or low_lbl in ("heart rate", "pulse", "pulse rate"):
+            bucket["pulse_bpm"] = int(round(vnum))
+            return True
+        if code_str in ("59408-5", "2708-6") or "oxygen saturation" in low_lbl or "spo2" in low_lbl:
+            bucket["spo2_pct"] = round(vnum, 1)
+            return True
+        if code_str == "8310-5" or "body temperature" in low_lbl or low_lbl == "temperature":
+            tf = round(vnum * 9.0 / 5.0 + 32.0, 1) if (u_low in ("c", "cel", "degc") or vnum < 45.0) else round(vnum, 1)
+            bucket["temp_f"] = tf
+            return True
+        if code_str == "9279-1" or "respiratory rate" in low_lbl:
+            bucket["resp_rate"] = int(round(vnum))
+            return True
+        return False
+
+    for res, default_fac, fb_date, fb_loincs in wrapped_items:
+        rt = res.get("resourceType")
+        if rt == "Encounter":
+            eid_raw = str(res.get("id") or "")
+            period = res.get("period") or {}
+            edate = str(period.get("start") or fb_date or now_iso)[:10]
+            efac = (
+                str((res.get("serviceProvider") or {}).get("display") or "").strip()
+                or next(
+                    (
+                        str(((loc or {}).get("location") or {}).get("display") or "").strip()
+                        for loc in (res.get("location") or [])
+                    ),
+                    "",
+                )
+                or default_fac
+            )
+            prov = next(
+                (
+                    str(((p or {}).get("individual") or {}).get("display") or "").strip()
+                    for p in (res.get("participant") or [])
+                    if isinstance(p, dict) and ((p.get("individual") or {}).get("display"))
+                ),
+                "",
+            )
+            etype = ""
+            if isinstance(res.get("type"), list) and res["type"]:
+                etype, _ = _extract_codings(res["type"][0])
+            if not etype and isinstance(res.get("class"), dict):
+                etype = str(res["class"].get("display") or res["class"].get("code") or "")
+            reason = ""
+            if isinstance(res.get("reasonCode"), list) and res["reasonCode"]:
+                reason, _ = _extract_codings(res["reasonCode"][0])
+            diags = enc_diagnoses.get(f"Encounter/{eid_raw}") or enc_diagnoses.get(eid_raw) or []
+            eid = "enc_" + hashlib.sha256(f"{edate}|{efac}|{eid_raw}".encode()).hexdigest()[:12]
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO encounters (
+                    encounter_id, encounter_date, facility, provider, encounter_type,
+                    portal_source, reason_for_visit, diagnoses, summary_notes, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    eid, edate, efac, prov, etype or "Clinic / Portal Visit",
+                    source_tag, reason, ", ".join(diags), "", now_iso,
+                ),
+            )
+            counts["encounters"] += 1
+
+        elif rt in ("MedicationRequest", "MedicationStatement", "MedicationOrder", "MedicationDispense"):
+            raw_status = str(res.get("status") or "active").lower().strip()
+            if raw_status in ("entered-in-error", "cancelled", "draft"):
+                continue
+            m_disp, _ = _extract_codings(res.get("medicationCodeableConcept"))
+            if not m_disp and isinstance(res.get("medicationReference"), dict):
+                mref = res["medicationReference"]
+                m_disp = str(mref.get("display") or med_lookup.get(str(mref.get("reference") or ""), "")).strip()
+            if not m_disp:
+                continue
+            norm_key = re.sub(r"[^a-z0-9]+", "_", m_disp.lower()).strip("_")
+            if norm_key in seen_meds and raw_status not in ("active", "intended"):
+                continue
+            seen_meds.add(norm_key)
+            mapped_status = (
+                "active" if raw_status in ("active", "intended", "unknown", "")
+                else ("declined_or_held" if raw_status == "on-hold" else "discontinued")
+            )
+            dosage_list = res.get("dosageInstruction") or res.get("dosage") or []
+            if isinstance(dosage_list, dict):
+                dosage_list = [dosage_list]
+            dose_txt = ""
+            if isinstance(dosage_list, list) and dosage_list and isinstance(dosage_list[0], dict):
+                d0 = dosage_list[0]
+                dose_txt = str(d0.get("text") or d0.get("patientInstruction") or "").strip()
+            start_dt = str(
+                res.get("authoredOn")
+                or res.get("dateWritten")
+                or (res.get("effectivePeriod") or {}).get("start")
+                or fb_date
+                or ""
+            )[:10] or None
+            prescriber = str(
+                ((res.get("requester") or {}).get("display"))
+                or ((res.get("prescriber") or {}).get("display"))
+                or default_fac
+            ).strip()
+            mid = "med_" + norm_key[:28]
+            conn.execute(
+                """
+                INSERT INTO medications (
+                    med_id, name, kind, status, dose, frequency, timing_instructions,
+                    spacing_rule, start_date, end_date, prescriber_or_source, purpose, clinical_notes
+                ) VALUES (?, ?, 'prescription', ?, ?, '', '', NULL, ?, NULL, ?, '', ?)
+                ON CONFLICT(med_id) DO UPDATE SET
+                    status = CASE WHEN medications.status = 'declined_or_held' THEN medications.status ELSE excluded.status END,
+                    dose = COALESCE(NULLIF(excluded.dose, ''), medications.dose),
+                    start_date = COALESCE(excluded.start_date, medications.start_date)
+                """,
+                (mid, m_disp, mapped_status, dose_txt, start_dt, prescriber, f"Imported via {source_tag}"),
+            )
+            counts["medications"] += 1
+
+        elif rt == "Observation":
+            obs_status = str(res.get("status") or "final").lower()
+            if obs_status in ("cancelled", "entered-in-error"):
+                continue
+            cats_json = json.dumps(res.get("category") or []).lower()
+            raw_name, codes = _extract_codings(res.get("code"))
+            all_codes = list(dict.fromkeys([*codes, *fb_loincs]))
+            eff = str(
+                res.get("effectiveDateTime")
+                or (res.get("effectivePeriod") or {}).get("start")
+                or res.get("issued")
+                or fb_date
+                or now_iso
+            )
+            col_date = eff[:10]
+            performers = [p for p in (res.get("performer") or []) if isinstance(p, dict)]
+            facility = next((str(p.get("display")).strip() for p in performers if p.get("display")), "") or default_fac
+
+            is_vital = ("vital-signs" in cats_json) or any(c in VITAL_LOINC_SET for c in all_codes)
+            if is_vital:
+                bkey = (facility, eff[:16])
+                bucket = vitals_buckets.setdefault(bkey, {"recorded_at": eff, "facility": facility})
+                matched_any = False
+                for comp in res.get("component") or []:
+                    if not isinstance(comp, dict):
+                        continue
+                    c_disp, c_codes = _extract_codings(comp.get("code"))
+                    cvnum, cunit, _ = _extract_obs_quantity(comp)
+                    for cc in (c_codes or [""]):
+                        if _apply_vital_code(bucket, cc, c_disp, cvnum, cunit):
+                            matched_any = True
+                            break
+                vnum, unit, vtxt = _extract_obs_quantity(res)
+                if vnum is not None:
+                    for cc in (all_codes or [""]):
+                        if _apply_vital_code(bucket, cc, raw_name or "Vital", vnum, unit):
+                            matched_any = True
+                            break
+                # Combined string BP fallback (e.g. "118/76")
+                if not matched_any and "/" in vtxt:
+                    m_bp = re.match(r"^\s*(\d{2,3})\s*/\s*(\d{2,3})", vtxt)
+                    if m_bp:
+                        bucket["systolic_mmhg"] = int(m_bp.group(1))
+                        bucket["diastolic_mmhg"] = int(m_bp.group(2))
+                continue
+
+            # Laboratory Observation (or LOINC-mapped biomarker)
+            explicit_code = next((LOINC_TO_CANONICAL[c] for c in all_codes if c in LOINC_TO_CANONICAL), None)
+            is_lab = ("laboratory" in cats_json) or (explicit_code is not None)
+            if not is_lab and "social-history" in cats_json:
+                continue
+            if not is_lab and not raw_name:
+                continue
+
+            obs_nodes: list[tuple[str, str | None, dict[str, Any]]] = []
+            vnum, unit, vtxt = _extract_obs_quantity(res)
+            if vtxt:
+                obs_nodes.append((raw_name or "Lab Observation", explicit_code, res))
+            elif isinstance(res.get("component"), list):
+                for comp in res["component"]:
+                    if not isinstance(comp, dict):
+                        continue
+                    c_disp, c_codes = _extract_codings(comp.get("code"))
+                    c_exp = next((LOINC_TO_CANONICAL[c] for c in c_codes if c in LOINC_TO_CANONICAL), None)
+                    _, _, cvtxt = _extract_obs_quantity(comp)
+                    if cvtxt and (is_lab or c_exp):
+                        obs_nodes.append((c_disp or raw_name or "Lab Observation", c_exp, comp))
+
+            for node_name, node_code, node in obs_nodes:
+                nvnum, nunit, nvtxt = _extract_obs_quantity(node)
+                if not is_lab and node_code is None and resolve_canonical_code(node_name) not in CANONICAL_BIOMARKERS:
+                    continue
+                rr_list = node.get("referenceRange") or res.get("referenceRange") or []
+                rr0 = rr_list[0] if rr_list and isinstance(rr_list[0], dict) else {}
+                rr_txt = str(rr0.get("text") or "").strip()
+                rlow = _parse_float((rr0.get("low") or {}).get("value")) if isinstance(rr0.get("low"), dict) else None
+                rhigh = _parse_float((rr0.get("high") or {}).get("value")) if isinstance(rr0.get("high"), dict) else None
+                if not rr_txt and (rlow is not None or rhigh is not None):
+                    if rlow is not None and rhigh is not None:
+                        rr_txt = f"{rlow:g} - {rhigh:g} {nunit}".strip()
+                    elif rhigh is not None:
+                        rr_txt = f"< {rhigh:g} {nunit}".strip()
+                    elif rlow is not None:
+                        rr_txt = f">= {rlow:g} {nunit}".strip()
+
+                interp = json.dumps(node.get("interpretation") or res.get("interpretation") or []).lower()
+                if '"h"' in interp or '"hh"' in interp or "high" in interp:
+                    flag = "High"
+                elif '"l"' in interp or '"ll"' in interp or "low" in interp:
+                    flag = "Low"
+                elif nvnum is not None and rhigh is not None and nvnum > rhigh:
+                    flag = "High"
+                elif nvnum is not None and rlow is not None and nvnum < rlow:
+                    flag = "Low"
+                else:
+                    flag = "Normal"
+
+                upsert_lab(
+                    conn,
+                    collected_at=eff,
+                    collected_date=col_date,
+                    encounter_id=None,
+                    facility=facility,
+                    panel_name="Portal Lab Sync",
+                    raw_name=node_name,
+                    value_text=nvtxt,
+                    value_num=nvnum,
+                    unit=nunit,
+                    ref_range_text=rr_txt,
+                    ref_low=rlow,
+                    ref_high=rhigh,
+                    flag=flag,
+                    source_system=source_tag,
+                    explicit_code=node_code,
+                )
+                counts["labs"] += 1
+
+    # Persist patient profile updates conservatively (never overwrite custom names/notes)
+    cur_prof_row = conn.execute("SELECT * FROM patient_profile WHERE id = 1").fetchone()
+    cur_prof = dict(cur_prof_row) if cur_prof_row else {}
+    cur_name = str(cur_prof.get("full_name") or "").strip()
+    use_name = discovered_patient.get("full_name") if cur_name in ("", "My HealthVault", "Local User") else cur_name
+    use_dob = cur_prof.get("dob") or discovered_patient.get("dob") or ""
+    use_sex = cur_prof.get("sex") or discovered_patient.get("sex") or ""
+    use_h = cur_prof.get("height_inches") or discovered_height_in
+    cur_alg = str(cur_prof.get("allergies") or "").strip()
+    use_alg = ", ".join(allergy_names) if (allergy_names and cur_alg in ("", "None reported")) else (cur_alg or "None reported")
+
+    if use_name or use_dob or use_h or allergy_names:
+        conn.execute(
+            """
+            INSERT INTO patient_profile (
+                id, full_name, dob, sex, height_display, height_inches, allergies, updated_at
+            ) VALUES (1, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                full_name = COALESCE(NULLIF(excluded.full_name, ''), patient_profile.full_name),
+                dob = COALESCE(NULLIF(excluded.dob, ''), patient_profile.dob),
+                sex = COALESCE(NULLIF(excluded.sex, ''), patient_profile.sex),
+                height_display = COALESCE(NULLIF(excluded.height_display, ''), patient_profile.height_display),
+                height_inches = COALESCE(excluded.height_inches, patient_profile.height_inches),
+                allergies = COALESCE(NULLIF(excluded.allergies, ''), patient_profile.allergies),
+                updated_at = excluded.updated_at
+            """,
+            (use_name or "My HealthVault", use_dob, use_sex, _format_height(use_h), use_h, use_alg, now_iso),
+        )
+
+    # Insert merged clinic vitals rows
+    eff_height = use_h
+    for (_fac, _ts16), b in sorted(vitals_buckets.items(), key=lambda kv: kv[0][1]):
+        has_data = any(b.get(k) is not None for k in ("systolic_mmhg", "diastolic_mmhg", "weight_lbs", "pulse_bpm", "bmi", "spo2_pct", "temp_f"))
+        if not has_data:
+            continue
+        rec_at = b["recorded_at"]
+        vfac = b["facility"]
+        vid = "vit_" + hashlib.sha256(f"{rec_at[:16]}|{vfac}".encode()).hexdigest()[:12]
+        w_lbs = b.get("weight_lbs")
+        h_val = b.get("height_in") or eff_height
+        bmi = b.get("bmi")
+        if bmi is None and w_lbs and h_val and h_val > 0:
+            bmi = round((w_lbs / (h_val * h_val)) * 703.0, 1)
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO vitals (
+                vital_id, recorded_at, encounter_id, facility, systolic_mmhg, diastolic_mmhg,
+                pulse_bpm, weight_lbs, weight_note, height_in, bmi, spo2_pct, temp_f, resp_rate, notes
+            ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                vid, rec_at, vfac, b.get("systolic_mmhg"), b.get("diastolic_mmhg"),
+                b.get("pulse_bpm"), w_lbs, f"{w_lbs:g} lbs" if w_lbs else None,
+                h_val, bmi, b.get("spo2_pct"), b.get("temp_f"), b.get("resp_rate"),
+                f"Imported via {source_tag}",
+            ),
+        )
+        counts["vitals"] += 1
+
     compute_derived_biomarkers(conn)
     auto_seed_goals(conn)
     auto_seed_insights(conn)
+
+    conn.execute(
+        "INSERT INTO sync_log (synced_at, source_portal, method, records_added, notes) VALUES (?, ?, ?, ?, ?)",
+        (now_iso, ", ".join(conn_names.values()) or "Mere / FHIR Sync", source_tag, sum(counts.values()), str(json_path.name)),
+    )
     conn.commit()
-    return added
+    return counts
+
+
+def import_mere_export(conn: sqlite3.Connection, mere_path: Path) -> dict[str, int]:
+    """Explicit alias for Mere Medical JSON backup imports."""
+    return import_mere_or_fhir(conn, mere_path)
+
+
+def import_fhir_bundle(conn: sqlite3.Connection, fhir_path: Path) -> int:
+    """Import a SMART-on-FHIR R4/DSTU2 Bundle or Mere Medical export, returning total records added."""
+    counts = import_mere_or_fhir(conn, fhir_path)
+    return sum(counts.values())
+
+
+def import_any_path(conn: sqlite3.Connection, target: Path) -> dict[str, Any]:
+    """Auto-detect and import any supported file (`.json` Mere/FHIR/Intake, `.xml` C-CDA, `.csv` CGM) or folder."""
+    files = (
+        sorted(p for p in target.iterdir() if p.is_file() and not p.name.startswith("."))
+        if target.is_dir()
+        else [target]
+    )
+    results: dict[str, Any] = {}
+    for f in files:
+        ext = f.suffix.lower()
+        if ext == ".xml":
+            results[f.name] = {"format": "ccda_xml", "imported": import_ccda_xml(conn, f)}
+        elif ext == ".csv":
+            results[f.name] = {"format": "cgm_csv", "imported": import_cgm_csv(conn, f)}
+        elif ext == ".json":
+            sample = json.loads(f.read_text(encoding="utf-8"))
+            if is_mere_export(sample):
+                results[f.name] = {"format": "mere_medical_json", "imported": import_mere_or_fhir(conn, f)}
+            elif is_fhir_payload(sample):
+                results[f.name] = {"format": "fhir_json", "imported": import_mere_or_fhir(conn, f)}
+            else:
+                results[f.name] = {"format": "structured_json", "imported": import_structured_json(conn, f)}
+    return results
 
 
 def import_ccda_xml(conn: sqlite3.Connection, xml_path: Path) -> int:
@@ -2141,6 +2668,12 @@ def main() -> None:
     p_sql = sub.add_parser("query", help="Run a read-only SQL SELECT query")
     p_sql.add_argument("sql")
 
+    p_any = sub.add_parser("import", help="Auto-detect and import any file (.json Mere/FHIR/Intake, .xml C-CDA, .csv CGM) or folder")
+    p_any.add_argument("path", type=Path)
+
+    p_mere = sub.add_parser("import-mere", help="Import Mere Medical (app.meremedical.co / self-hosted) JSON backup")
+    p_mere.add_argument("path", type=Path)
+
     p_json = sub.add_parser("import-json", help="Import structured lab/vital/med/insight JSON")
     p_json.add_argument("path", type=Path)
 
@@ -2150,7 +2683,7 @@ def main() -> None:
     p_ccda = sub.add_parser("import-ccda", help="Import HL7 C-CDA XML portal export")
     p_ccda.add_argument("path", type=Path)
 
-    p_fhir = sub.add_parser("import-fhir", help="Import FHIR R4 JSON bundle")
+    p_fhir = sub.add_parser("import-fhir", help="Import FHIR R4/DSTU2 JSON bundle or Mere export")
     p_fhir.add_argument("path", type=Path)
 
     p_cgm = sub.add_parser("import-cgm", help="Import Abbott Lingo, Dexcom Stelo/G7, or Libre CGM CSV")
@@ -2208,6 +2741,14 @@ def main() -> None:
         print(json.dumps({"ok": True, "exports": paths}, indent=2))
     elif args.cmd == "summary":
         print(json.dumps(build_vault_snapshot(conn), indent=2))
+    elif args.cmd == "import":
+        res = import_any_path(conn, args.path)
+        paths = render_exports(conn)
+        print(json.dumps({"ok": True, "imported": res, "exports": paths}, indent=2))
+    elif args.cmd == "import-mere":
+        counts = import_mere_export(conn, args.path)
+        paths = render_exports(conn)
+        print(json.dumps({"ok": True, "imported": counts, "exports": paths}, indent=2))
     elif args.cmd in ("import-json", "import-chrome-json"):
         counts = import_structured_json(conn, args.path)
         paths = render_exports(conn)
@@ -2217,9 +2758,9 @@ def main() -> None:
         paths = render_exports(conn)
         print(json.dumps({"ok": True, "imported": n, "exports": paths}, indent=2))
     elif args.cmd == "import-fhir":
-        n = import_fhir_bundle(conn, args.path)
+        counts = import_mere_or_fhir(conn, args.path)
         paths = render_exports(conn)
-        print(json.dumps({"ok": True, "imported": n, "exports": paths}, indent=2))
+        print(json.dumps({"ok": True, "imported": counts, "exports": paths}, indent=2))
     elif args.cmd in ("import-cgm", "import-lingo"):
         n = import_cgm_csv(conn, args.path)
         paths = render_exports(conn)

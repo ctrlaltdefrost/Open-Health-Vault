@@ -12,3 +12,20 @@ services:
       - HEALTH_VAULT_HOST=0.0.0.0
       - HEALTH_VAULT_PORT=8765
     restart: unless-stopped
+
+  # Optional self-hosted Mere Medical portal sync (enable with: docker compose --profile mere up -d)
+  # Note: Most users can simply use https://app.meremedical.co (100% browser IndexedDB) -> Export JSON -> ./inbox/
+  mere-medical:
+    image: cfu288/mere-medical:latest
+    container_name: mere-medical
+    profiles: ["mere"]
+    ports:
+      - "127.0.0.1:4200:8080"
+    environment:
+      - PUBLIC_URL=${MERE_PUBLIC_URL:-http://localhost:4200}
+      - EPIC_CLIENT_ID_R4=${EPIC_CLIENT_ID_R4:-}
+      - CERNER_CLIENT_ID=${CERNER_CLIENT_ID:-}
+      - ATHENA_CLIENT_ID=${ATHENA_CLIENT_ID:-}
+      - HEALOW_CLIENT_ID=${HEALOW_CLIENT_ID:-}
+      - ONPATIENT_CLIENT_ID=${ONPATIENT_CLIENT_ID:-}
+    restart: unless-stopped

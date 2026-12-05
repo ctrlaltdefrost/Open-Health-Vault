@@ -23,8 +23,26 @@ A **100% private, local-first personal bloodwork, CGM, and health-goal command d
   - **What's Going On & Action Plan:** Plain-English breakdown of your biomarkers, how they connect, practical nutrition/habit steps to improve them, and smart questions for your doctor.
   - **Charts & Two-Stage Targets:** Visualizes Glucose/`eAG`, Lipid Panel (`LDL`, `Non-HDL`, `Triglycerides`, `HDL`, `ApoB`), Weight milestones (`Phase 1` → `Optimal`), and Blood Pressure against clinical targets.
   - **Universal CGM Analytics:** Drop in **Abbott Lingo**, **Dexcom Stelo / G7 (Clarity)**, or **FreeStyle Libre** `.csv` exports for 24-hour AGP clock curves, `GMI`, Time-in-Range (`70–180` & `70–140`), and fingerstick offset calibration.
-  - **75+ Normalized Biomarkers:** Automatically unifies Quest, LabCorp, hospital ER, VA, HL7 C-CDA `.xml`, and FHIR `.json` lab names & units.
+  - **1-Click Patient Portal Sync ([Mere Medical](https://github.com/cfu288/mere-medical) + FHIR / C-CDA):** Pull years of labs, vitals, meds, allergies, and visits from **Epic MyChart**, **Oracle Health (Cerner)**, **athenahealth**, **Healow**, and **OnPatient** via Mere Medical's local browser sync and import the JSON backup in one command.
+  - **75+ Normalized Biomarkers:** Automatically unifies Quest, LabCorp, hospital ER, HL7 C-CDA `.xml`, and FHIR `R4`/`DSTU2` `.json` lab names, LOINC codes, and metric/imperial units.
 - **1-Page Printable Doctor Visit Sheet (`doctor_visit_sheet.html`):** Clean 8.5×11" single-page PDF/printout comparing prior vs. current labs, active meds/supplements, CGM stats, and visit questions.
+
+---
+
+## Syncing Patient Portals with Mere Medical (MyChart · Cerner · Athena · Healow)
+
+Want to pull years of hospital and clinic records automatically without registering developer API keys? Pair Open HealthVault with **[Mere Medical](https://github.com/cfu288/mere-medical)** (`MIT`):
+
+1. Open **[app.meremedical.co](https://app.meremedical.co)** in Chrome *(100% client-side IndexedDB—no medical records are stored on a cloud server)*.
+2. Connect your **Epic MyChart**, **Oracle Health / Cerner**, **athenahealth**, **Healow**, or **OnPatient** portals.
+3. Go to **Settings → Export Data** to download your unencrypted `.json` backup, drop it into `./inbox/` (or pass its path), and run:
+   ```bash
+   python3 vault.py import-mere ~/Downloads/mere_backup.json
+   # Or auto-import every file (.json Mere/FHIR/Intake, .xml C-CDA, .csv CGM) inside ./inbox:
+   python3 vault.py import ./inbox
+   ```
+4. `vault.py` automatically extracts and normalizes your **LOINC biomarkers**, **clinic vitals** (`kg`/`cm` auto-converted to `lbs`/`in` + merged per visit), **active prescriptions**, **allergies**, and **encounters**, computes `eAG` / `Non-HDL` / `TG:HDL`, and refreshes `dashboard.html` + `doctor_visit_sheet.html`!
+   *(Self-hosting Mere? Run `docker compose --profile mere up -d` with your own OAuth `CLIENT_ID`s.)*
 
 ---
 
